@@ -3,13 +3,23 @@
  *
  * Каждый поток владеет своим диапазоном внутренних узлов [start, end).
  * На каждом шаге: расчёт -> барьер -> один поток меняет слои местами -> барьер.
+ *
+ * Изменения относительно прежней версии:
+ *  - поток привязывается к ядру из разрешённой маски (sched_getaffinity), Linux;
+ *  - массивы обнуляются самими потоками (first touch, NUMA) ДО старта таймера;
+ *  - время меряется внутри потока 0 между барьерами (без создания/join потоков),
+ *    как в OpenMP-версии.
  */
 #define _GNU_SOURCE
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <stdint.h>
 #include <time.h>
 #include <pthread.h>
+#ifdef __linux__
+#include <sched.h>
+#endif
 
 #define L 1.0
 #define A 1.0
@@ -18,10 +28,8 @@
 static long Nx, Nt, nthreads;
 static double h, tau, s, tau2;
 static double *up, *uc, *un; /* общие указатели на слои */
+static double t_start, t_end;
 
-/* ---- Барьер. На Linux берём штатный pthread_barrier. На macOS его нет,
- * поэтому там (или при сборке с -DUSE_OWN_BARRIER) используем свой
- * на мьютексе и условной переменной. Интерфейс одинаковый. ---- */
 #if defined(__APPLE__) || defined(USE_OWN_BARRIER)
 typedef struct
 {
@@ -44,14 +52,14 @@ static int barrier_wait(barrier_t *b)
     pthread_mutex_lock(&b->m);
     unsigned ph = b->phase;
     if (++b->count == b->n)
-    { /* последний пришедший открывает барьер */
+    {
         b->count = 0;
         b->phase++;
         pthread_cond_broadcast(&b->c);
         pthread_mutex_unlock(&b->m);
         return BARRIER_SERIAL_THREAD;
     }
-    while (ph == b->phase) /* защита от ложных пробуждений */
+    while (ph == b->phase)
         pthread_cond_wait(&b->c, &b->m);
     pthread_mutex_unlock(&b->m);
     return 0;
@@ -78,9 +86,41 @@ static double now(void)
     return ts.tv_sec + 1e-9 * ts.tv_nsec;
 }
 
+/* привязка потока id к id-му ядру из маски, выданной планировщиком (SLURM/cgroup) */
+static void pin_thread(long id)
+{
+#ifdef __linux__
+    cpu_set_t all;
+    if (sched_getaffinity(0, sizeof all, &all) != 0)
+        return;
+    int n = CPU_COUNT(&all);
+    if (n <= 0)
+        return;
+    int want = (int)(id % n), k = 0;
+    for (int c = 0; c < CPU_SETSIZE; c++)
+        if (CPU_ISSET(c, &all) && k++ == want)
+        {
+            cpu_set_t one;
+            CPU_ZERO(&one);
+            CPU_SET(c, &one);
+            pthread_setaffinity_np(pthread_self(), sizeof one, &one);
+            break;
+        }
+#else
+    (void)id;
+#endif
+}
+
 static void *worker(void *arg)
 {
     long id = (long)(intptr_t)arg;
+    pin_thread(id);
+
+    /* first touch: каждый поток обнуляет свою долю всех трёх слоёв (включая границы) */
+    long lo = id * Nx / nthreads, hi = (id + 1) * Nx / nthreads;
+    memset(up + lo, 0, (hi - lo) * sizeof(double));
+    memset(uc + lo, 0, (hi - lo) * sizeof(double));
+    memset(un + lo, 0, (hi - lo) * sizeof(double));
 
     /* делим m = Nx-2 внутренних узлов на nthreads частей; остаток - первым потокам */
     long m = Nx - 2;
@@ -88,10 +128,13 @@ static void *worker(void *arg)
     long start = 1 + id * base + (id < rem ? id : rem);
     long end = start + base + (id < rem ? 1 : 0);
 
+    barrier_wait(&barrier); /* все обнулили память */
+    if (id == 0)
+        t_start = now();
+
     for (long j = 1; j < Nt; j++)
     {
         double t = j * tau;
-        /* локальные копии указателей: читаем их сразу после барьера предыдущего шага */
         const double *p = up, *c = uc;
         double *n = un;
 
@@ -101,18 +144,18 @@ static void *worker(void *arg)
             n[i] = 2.0 * c[i] - p[i] + s * (c[i + 1] - 2.0 * c[i] + c[i - 1]) + tau2 * x * t;
         }
 
-        /* 1-й барьер: все закончили считать слой j+1 */
-        int rc = barrier_wait(&barrier);
+        int rc = barrier_wait(&barrier); /* все закончили слой j+1 */
         if (rc == BARRIER_SERIAL_THREAD)
-        { /* ровно один поток */
+        {
             double *tmp = up;
             up = uc;
             uc = un;
             un = tmp;
         }
-        /* 2-й барьер: никто не начнёт новый шаг, пока указатели не обновлены */
-        barrier_wait(&barrier);
+        barrier_wait(&barrier); /* указатели обновлены */
     }
+    if (id == 0)
+        t_end = now();
     return NULL;
 }
 
@@ -139,9 +182,9 @@ int main(int argc, char **argv)
     s = r * r;
     tau2 = tau * tau;
 
-    up = calloc(Nx, sizeof(double));
-    uc = calloc(Nx, sizeof(double));
-    un = calloc(Nx, sizeof(double));
+    up = malloc(Nx * sizeof(double));
+    uc = malloc(Nx * sizeof(double));
+    un = malloc(Nx * sizeof(double));
     if (!up || !uc || !un)
     {
         fprintf(stderr, "out of memory\n");
@@ -151,12 +194,10 @@ int main(int argc, char **argv)
     pthread_t *th = malloc(nthreads * sizeof(pthread_t));
     barrier_init(&barrier, (unsigned)nthreads);
 
-    double t0 = now();
     for (long k = 0; k < nthreads; k++)
         pthread_create(&th[k], NULL, worker, (void *)(intptr_t)k);
     for (long k = 0; k < nthreads; k++)
         pthread_join(th[k], NULL);
-    double t1 = now();
 
     if (out)
     {
@@ -169,7 +210,7 @@ int main(int argc, char **argv)
         fwrite(uc, sizeof(double), Nx, f);
         fclose(f);
     }
-    printf("time=%.6f\n", t1 - t0);
+    printf("time=%.6f\n", t_end - t_start);
     barrier_destroy(&barrier);
     free(th);
     free(up);
