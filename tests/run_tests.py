@@ -16,7 +16,7 @@ import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "ref"))
-import wave_ref  # noqa: E402
+import ref.wave_ref  # noqa: E402
 
 MPIRUN = os.environ.get("MPIRUN", "mpirun --oversubscribe").split()
 TOL = 1e-10                                   # допуск "параллельное vs эталон"

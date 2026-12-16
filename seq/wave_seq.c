@@ -2,6 +2,7 @@
 #include <stdlib.h>
 #include <time.h>
 #include <math.h>
+#include <string.h> /* memset */
 
 /* Физические и численные параметры задачи */
 #define L 1.0   /* Длина струны */
@@ -43,9 +44,11 @@ int main(int argc, char **argv)
     double tau2 = pow(tau, 2);            /* Квадрат шага по времени для правой части */
 
     /* Выделяем три слоя по времени; calloc сразу обнуляет память => u^0 = u^1 = 0 и нулевые края */
-    double *up = calloc(Nx, sizeof(double)); /* Слой j - 1 (предыдущий) */
-    double *uc = calloc(Nx, sizeof(double)); /* Слой j     (текущий) */
-    double *un = calloc(Nx, sizeof(double)); /* Слой j + 1 (новый) */
+    /* Выделяем три слоя по времени */
+    double *up = malloc(Nx * sizeof(double)); /* Слой j - 1 (предыдущий) */
+    double *uc = malloc(Nx * sizeof(double)); /* Слой j     (текущий) */
+    double *un = malloc(Nx * sizeof(double)); /* Слой j + 1 (новый) */
+
     if (!up || !uc || !un)
     {
         fprintf(stderr, "out of memory\n");
@@ -54,6 +57,11 @@ int main(int argc, char **argv)
         free(un);
         return 1;
     }
+
+    /* Инициализируем начальные условия: u^0 = u^1 = 0 */
+    memset(up, 0, Nx * sizeof(double));
+    memset(uc, 0, Nx * sizeof(double));
+    memset(un, 0, Nx * sizeof(double));
 
     /* Замеряем время выполнения только самого расчётного цикла */
     double t0 = now();
