@@ -8,7 +8,7 @@
 #SBATCH --time=02:00:00
 #SBATCH --output=results/threads_%j.log
 
-# module load gcc               # если gcc с OpenMP не в PATH: `module avail`
+# module load gcc       
 set -e
 cd "$SLURM_SUBMIT_DIR"
 mkdir -p results/$SLURM_JOB_ID

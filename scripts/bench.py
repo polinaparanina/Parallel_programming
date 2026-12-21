@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Замеры масштабируемости. Пишет results/results.csv (impl,p,Nx,Nt,rep,time).
+"""Замеры масштабируемости. results/results.csv (impl,p,Nx,Nt,rep,time).
 
 Потоки (один узел):  python3 scripts/bench.py threads --nx 20000000 --nt 1000
 MPI (C и Python):    python3 scripts/bench.py mpi --nx 20000000 --nt 1000 --py-nx 2000000 --py-nt 500
@@ -13,12 +13,20 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 exe = lambda *p: os.path.join(ROOT, *p)
 
 
-def run(cmd, env=None):
+def run(cmd, env=None, expect_p=None):
     r = subprocess.run(cmd, capture_output=True, text=True, env=env)
-    m = re.search(r"time=([0-9.eE+-]+)", r.stdout)
-    if r.returncode != 0 or not m:
+    times = re.findall(r"^time=([0-9.eE+-]+)\s*$", r.stdout, re.M)
+    if r.returncode != 0 or not times:
         sys.exit(f"FAILED: {' '.join(cmd)}\nrc={r.returncode}\n{r.stdout}\n{r.stderr}")
-    return float(m.group(1))
+    if len(times) != 1:
+        sys.exit(f"INVALID: {len(times)} строк, запущены независимые "
+                 f"копии, не один MPI-job: {' '.join(cmd)}\n{r.stdout}")
+    if expect_p is not None:
+        m = re.search(r"^procs=(\d+)\s*$", r.stdout, re.M)
+        if not m or int(m.group(1)) != expect_p:
+            sys.exit(f"INVALID: ожидалось procs={expect_p}, получено "
+                     f"{m.group(1) if m else 'нет строки procs='}: {' '.join(cmd)}\n{r.stdout}")
+    return float(times[0])
 
 
 def main():
@@ -45,9 +53,9 @@ def main():
     if new:
         w.writerow(["impl", "p", "Nx", "Nt", "rep", "time"])
 
-    def rec(impl, p, Nx, Nt, cmd, env=None):
+    def rec(impl, p, Nx, Nt, cmd, env=None, expect_p=None):
         for rep in range(a.reps):
-            t = run(cmd, env)
+            t = run(cmd, env, expect_p)
             w.writerow([impl, p, Nx, Nt, rep, f"{t:.6f}"]); f.flush()
             print(f"{impl:7s} p={p:3d} Nx={Nx} Nt={Nt} rep={rep} time={t:.4f}", flush=True)
 
@@ -61,12 +69,12 @@ def main():
     else:
         launch = lambda p: shlex.split(a.launcher.format(p=p))
         for p in a.p:
-            rec("mpi_c", p, a.nx, a.nt, launch(p) + [exe("mpi_c", "wave_mpi"), Nx, Nt])
+            rec("mpi_c", p, a.nx, a.nt, launch(p) + [exe("mpi_c", "wave_mpi"), Nx, Nt], expect_p=p)
         if not a.no_python:
             pnx, pnt = a.py_nx or a.nx, a.py_nt or a.nt
             for p in a.p:
                 rec("mpi_py", p, pnx, pnt,
-                    launch(p) + [sys.executable, exe("mpi_py", "wave_mpi.py"), str(pnx), str(pnt)])
+                    launch(p) + [sys.executable, exe("mpi_py", "wave_mpi.py"), str(pnx), str(pnt)], expect_p=p)
 
 
 if __name__ == "__main__":
