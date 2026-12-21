@@ -5,7 +5,7 @@
      (включая нечётные и случаи, когда Nx не делится на p).
 
 Запуск из корня проекта:  python3 tests/run_tests.py
-Команда запуска MPI задаётся переменной MPIRUN (по умолчанию "mpirun --oversubscribe").
+Команда запуска MPI задаётся переменной MPIRUN (по умолчанию "mpirun --oversubscribe") использовать openmpi?.
 """
 import os
 import shutil
@@ -18,7 +18,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "ref"))
 import wave_ref  # noqa: E402
 
-MPIRUN = os.environ.get("MPIRUN", "mpirun --oversubscribe").split()
+MPIRUN = os.environ.get("MPIRUN", "mpirun --openmpi").split()
 TOL = 1e-10                                   # допуск "параллельное vs эталон"
 CASES = [(8, 30), (37, 50), (50, 100), (101, 200), (200, 300)]   # (Nx, Nt)
 PROCS = [1, 2, 3, 4, 7]
