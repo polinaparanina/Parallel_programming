@@ -77,4 +77,5 @@ if out:
         comm.Gatherv(mine, None, root=0)
 
 if rank == 0:
+    print(f"procs={P}")
     print(f"time={tmax:.6f}")

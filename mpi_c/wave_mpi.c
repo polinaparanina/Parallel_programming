@@ -121,8 +121,11 @@ int main(int argc, char **argv)
         }
     }
     if (rank == 0)
+    {
+        printf("procs=%d\n", P);
         printf("time=%.6f\n", tmax);
-
+    }
+    
     free(up);
     free(uc);
     free(un);
